@@ -1,0 +1,52 @@
+name: Build WASAPI Capture Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - tools
+    paths:
+      - "Test-CaptureInitialize.cpp"
+      - ".github/workflows/build-capture-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Check out tools branch
+        uses: actions/checkout@v4
+
+      - name: Build with Microsoft C++ compiler
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) {
+            throw "vswhere.exe was not found on the Windows runner."
+          }
+
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual C++ x86/x64 build tools were not found."
+          }
+
+          $devCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
+          if (-not (Test-Path $devCmd)) {
+            throw "VsDevCmd.bat was not found: $devCmd"
+          }
+
+          $command = 'call "' + $devCmd + '" -no_logo -arch=x64 && cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE Test-CaptureInitialize.cpp /link ole32.lib propsys.lib'
+          cmd.exe /d /s /c $command
+          if ($LASTEXITCODE -ne 0) {
+            throw "MSVC build failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Test-CaptureInitialize-windows-x64
+          path: Test-CaptureInitialize.exe
+          if-no-files-found: error
+          retention-days: 14
