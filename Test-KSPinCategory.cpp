@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winioctl.h>
+#include <objbase.h>
 #include <setupapi.h>
 #include <ks.h>
 #include <ksmedia.h>
