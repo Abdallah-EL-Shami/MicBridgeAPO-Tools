@@ -15,15 +15,24 @@ jobs:
     steps:
       - name: Check out tools branch
         uses: actions/checkout@v4
-      - name: Build with Microsoft C++ compiler
+      - name: Locate Visual C++ build tools
         shell: pwsh
         run: |
-          $vswhere = Join-Path \${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-          if (-not (Test-Path $vswhere)) { throw "vswhere.exe was not found." }
+          $vswhere = Join-Path "$env:ProgramFiles(x86)" "Microsoft Visual Studio\Installer\vswhere.exe"
+          Write-Host "Looking for vswhere at: $vswhere"
+          if (-not (Test-Path $vswhere)) {
+            $vswhere = Get-ChildItem "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe", "C:\Program Files\Microsoft Visual Studio\Installer\vswhere.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $vswhere) { throw "vswhere.exe was not found on this runner." }
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vsPath) { throw "Visual C++ x86/x64 build tools were not found." }
           $devCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
           if (-not (Test-Path $devCmd)) { throw "VsDevCmd.bat was not found: $devCmd" }
+          "VS_PATH=$vsPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Compile diagnostic
+        shell: pwsh
+        run: |
+          $devCmd = Join-Path $env:VS_PATH "Common7\Tools\VsDevCmd.bat"
           $command = 'call "' + $devCmd + '" -no_logo -arch=x64 && cl /nologo /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE Test-KSPinCategory.cpp /link setupapi.lib ole32.lib'
           cmd.exe /d /s /c $command
           if ($LASTEXITCODE -ne 0) { throw "MSVC build failed with exit code $LASTEXITCODE." }
