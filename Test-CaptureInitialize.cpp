@@ -1,113 +1,141 @@
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <propvarutil.h>
+#include <wrl/client.h>
 
-#include windows.h
-#include mmdeviceapi.h
-#include audioclient.h
-#include functiondiscoverykeys_devpkey.h
-#include propvarutil.h
-#include iostream
-#include string
+#include <iostream>
+#include <memory>
+#include <string>
+#include <iomanip>
 
-#pragma comment(lib, ole32.lib)
-#pragma comment(lib, propsys.lib)
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "propsys.lib")
 
-int wmain()
+using Microsoft::WRL::ComPtr;
+
+static void PrintHr(const wchar_t* label, HRESULT hr)
 {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::wcout << label << L"0x"
+               << std::hex << static_cast<unsigned long>(hr)
+               << std::dec << L"\n";
+}
+
+static HRESULT RunTest(const std::wstring& target)
+{
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> collection;
+    ComPtr<IMMDevice> selected;
+    ComPtr<IAudioClient> client;
+    std::unique_ptr<WAVEFORMATEX, decltype(&CoTaskMemFree)> format(nullptr, &CoTaskMemFree);
+
+    HRESULT hr = CoCreateInstance(
+        __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+        IID_PPV_ARGS(&enumerator));
     if (FAILED(hr)) {
-        stdwcout  LCoInitializeEx failed   stdhex  hr  Ln;
-        return 1;
+        PrintHr(L"CoCreateInstance(MMDeviceEnumerator) failed: ", hr);
+        return hr;
     }
 
-    IMMDeviceEnumerator enumerator = nullptr;
-    IMMDeviceCollection collection = nullptr;
-    IMMDevice selected = nullptr;
-    IAudioClient client = nullptr;
-    WAVEFORMATEX format = nullptr;
-
-    hr = CoCreateInstance(
-        __uuidof(MMDeviceEnumerator), nullptr,
-        CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
-        (void)&enumerator);
-
-    if (FAILED(hr)) goto cleanup;
-
-    hr = enumerator-EnumAudioEndpoints(
-        eCapture, DEVICE_STATE_ACTIVE, &collection);
-
-    if (FAILED(hr)) goto cleanup;
+    hr = enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection);
+    if (FAILED(hr)) {
+        PrintHr(L"EnumAudioEndpoints failed: ", hr);
+        return hr;
+    }
 
     UINT count = 0;
-    collection-GetCount(&count);
+    hr = collection->GetCount(&count);
+    if (FAILED(hr)) {
+        PrintHr(L"GetCount failed: ", hr);
+        return hr;
+    }
 
-    for (UINT i = 0; i  count; ++i) {
-        IMMDevice device = nullptr;
-        IPropertyStore props = nullptr;
+    std::wcout << L"Active capture endpoints:\n";
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IPropertyStore> props;
         PROPVARIANT name;
         PropVariantInit(&name);
 
-        if (SUCCEEDED(collection-Item(i, &device)) &&
-            SUCCEEDED(device-OpenPropertyStore(STGM_READ, &props)) &&
-            SUCCEEDED(props-GetValue(PKEY_Device_FriendlyName, &name))) {
+        HRESULT itemHr = collection->Item(i, &device);
+        if (SUCCEEDED(itemHr))
+            itemHr = device->OpenPropertyStore(STGM_READ, &props);
+        if (SUCCEEDED(itemHr))
+            itemHr = props->GetValue(PKEY_Device_FriendlyName, &name);
 
-            stdwstring friendly = name.pwszVal  name.pwszVal  L;
-            stdwcout  LCapture device   friendly  Ln;
+        std::wstring friendly;
+        if (SUCCEEDED(itemHr) && name.vt == VT_LPWSTR && name.pwszVal)
+            friendly = name.pwszVal;
 
-            if (friendly.find(LAT2040USB) != stdwstringnpos) {
-                selected = device;
-                selected-AddRef();
-            }
-        }
+        std::wcout << L"  [" << i << L"] "
+                   << (friendly.empty() ? L"(name unavailable)" : friendly)
+                   << L"\n";
+
+        if (!selected && !friendly.empty() &&
+            friendly.find(target) != std::wstring::npos)
+            selected = device;
 
         PropVariantClear(&name);
-        if (props) props-Release();
-        if (device) device-Release();
-
-        if (selected) break;
     }
 
     if (!selected) {
-        stdwcout  LAT2040USB not found.n;
-        goto cleanup;
+        std::wcout << L"\nNo active capture endpoint matched: " << target << L"\n";
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     }
 
-    hr = selected-Activate(
-        __uuidof(IAudioClient), CLSCTX_ALL,
-        nullptr, (void)&client);
+    hr = selected->Activate(
+        __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+        reinterpret_cast<void**>(client.GetAddressOf()));
+    if (FAILED(hr)) {
+        PrintHr(L"Activate(IAudioClient) failed: ", hr);
+        return hr;
+    }
 
-    if (FAILED(hr)) goto cleanup;
+    WAVEFORMATEX* rawFormat = nullptr;
+    hr = client->GetMixFormat(&rawFormat);
+    if (FAILED(hr)) {
+        PrintHr(L"GetMixFormat failed: ", hr);
+        return hr;
+    }
+    format.reset(rawFormat);
 
-    hr = client-GetMixFormat(&format);
-    if (FAILED(hr)) goto cleanup;
-
-    stdwcout  LnInitializing shared capture stream...n;
-
-    hr = client-Initialize(
+    std::wcout << L"\nCalling IAudioClient::Initialize in shared mode...\n";
+    hr = client->Initialize(
         AUDCLNT_SHAREMODE_SHARED,
         0,
-        10000000,  1 second buffer
+        10000000, // 1 second requested buffer duration, in 100-ns units
         0,
-        format,
+        format.get(),
         nullptr);
 
-    stdwcout  LInitialize HRESULT 0x
-                stdhex  (unsigned long)hr  Ln;
+    PrintHr(L"Initialize HRESULT: ", hr);
+    if (FAILED(hr))
+        return hr;
 
-    if (SUCCEEDED(hr)) {
-        stdwcout  LINITIALIZED - NOT STARTEDn;
-        stdwcout  LHolding initialized stream for 30 seconds...n;
+    std::wcout
+        << L"\nRESULT: INITIALIZED; IAudioClient::Start was NOT called.\n"
+        << L"The initialized client will be held until you press Enter.\n"
+        << L"While this window waits, inspect AudioDG.exe for MicBridgeAPO.dll.\n";
 
-        Sleep(30000);
+    std::wstring line;
+    std::getline(std::wcin, line);
 
-        stdwcout  LTest finished. Start was never called.n;
+    std::wcout << L"Releasing the unstarted audio client.\n";
+    return hr;
+}
+
+int wmain(int argc, wchar_t* argv[])
+{
+    const std::wstring target = (argc > 1) ? argv[1] : L"AT2040USB";
+
+    const HRESULT initHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initHr)) {
+        PrintHr(L"CoInitializeEx failed: ", initHr);
+        return 1;
     }
 
-cleanup
-    if (format) CoTaskMemFree(format);
-    if (client) client-Release();
-    if (selected) selected-Release();
-    if (collection) collection-Release();
-    if (enumerator) enumerator-Release();
-
+    const HRESULT hr = RunTest(target);
     CoUninitialize();
-    return FAILED(hr)  1  0;
+    return SUCCEEDED(hr) ? 0 : 1;
 }
